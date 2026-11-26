@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """
-安徽九州通食堂周菜谱系统
-- 前台：全员访问查看每周菜谱
-- 后台：大厨密码登录编辑菜谱
-数据保存在同目录 menu_data.json，配置保存在 admin_config.json。
+食堂周菜谱系统（支持多周提前录入与自动切换）
+- 前台：按"今天"自动显示所在周的菜谱，可手动切换预览下周/回看往期
+- 后台：大厨密码登录，按周编辑（周选择器 + 新增下一周）
+数据保存在同目录 menu_data.json（按周一日期归档多周），配置保存在 admin_config.json。
 启动: python app.py  （局域网内同事用 http://<本机IP>:8321 访问）
 """
 import hashlib
@@ -86,43 +86,134 @@ DEFAULT_MENU = {
 }
 
 
-def load_menu():
+def monday_of(d):
+    """取某天所在周的星期一"""
+    return d - timedelta(days=d.weekday())
+
+
+def norm_key(s):
+    """把日期字符串归一化成所在周的周一（ISO 键）；解析失败返回 None"""
+    try:
+        return monday_of(datetime.strptime(str(s).strip(), "%Y-%m-%d").date()).strftime("%Y-%m-%d")
+    except ValueError:
+        return None
+
+
+def _format_range(start, end):
+    end_txt = f"{end.year}年{end.month}月{end.day}日" if start.year != end.year else f"{end.month}月{end.day}日"
+    return f"{start.year}年{start.month}月{start.day}日 - {end_txt}"
+
+
+def _normalize_week(w):
+    """单个周做旧数据兼容（厨师角色/结束日期）+ 日期自洽（锚定周一、重算区间与标题兜底）"""
+    if "chefBreakfast" not in w:
+        roles = parse_chefs(w.get("chefs", ""))
+        w["chefBreakfast"] = roles["breakfast"]
+        w["chefWeek"] = roles["week"]
+        w["chefSunday"] = roles["sunday"]
+    key = norm_key(w.get("startDate"))
+    if not key:
+        key = monday_of(date.today()).strftime("%Y-%m-%d")
+    start = datetime.strptime(key, "%Y-%m-%d").date()
+    w["startDate"] = key
+    w["endDate"] = (start + timedelta(days=6)).strftime("%Y-%m-%d")
+    w["dateRange"] = _format_range(start, start + timedelta(days=6))
+    if not str(w.get("title", "")).strip():
+        w["title"] = DEFAULT_MENU["title"]
+    return w
+
+
+def _blank_week(base=None):
+    """空白新周：沿用 base 的餐次骨架但清空菜品/备注/厨师；没有 base 就用默认骨架"""
+    src = base if base else DEFAULT_MENU
+    w = json.loads(json.dumps(src, ensure_ascii=False))
+    for m in w.get("meals", []):
+        for r in m.get("rows", []):
+            r["cat"] = ""
+            r["items"] = [""] * 7
+    w["note"] = ""
+    w["chefBreakfast"] = w["chefWeek"] = w["chefSunday"] = ""
+    w["chefs"] = ""
+    return w
+
+
+def load_weeks():
+    """读取多周归档；旧版单周文件自动迁移；文件缺失时用默认数据初始化"""
+    raw = None
     if os.path.exists(DATA_FILE):
         try:
             with open(DATA_FILE, "r", encoding="utf-8") as f:
-                menu = json.load(f)
+                raw = json.load(f)
         except Exception:
-            menu = None
-    else:
-        menu = None
-    if menu is None:
-        menu = json.loads(json.dumps(DEFAULT_MENU, ensure_ascii=False))
-    # 兼容旧数据：从 chefs 文本里解析出三个固定角色
-    if "chefBreakfast" not in menu:
-        roles = parse_chefs(menu.get("chefs", ""))
-        menu["chefBreakfast"] = roles["breakfast"]
-        menu["chefWeek"] = roles["week"]
-        menu["chefSunday"] = roles["sunday"]
-    # 兼容旧数据：从 dateRange 文本解析出结束日期
-    if "endDate" not in menu:
-        menu["endDate"] = parse_range_end(menu.get("dateRange", ""), menu.get("startDate", ""))
-    return menu
+            raw = None
+    if isinstance(raw, dict) and isinstance(raw.get("weeks"), dict) and raw["weeks"]:
+        weeks = raw["weeks"]
+        # 键与内容锚定的周一不一致时（改过起始日期）自动重排键
+        moved = False
+        for k in list(weeks):
+            _normalize_week(weeks[k])
+            real = weeks[k]["startDate"]
+            if real != k:
+                wk = weeks.pop(k)
+                if real in weeks:
+                    # 目标键已有数据：保留原数据，丢弃这份重复的
+                    moved = True
+                else:
+                    weeks[real] = wk
+                    moved = True
+        if moved:
+            save_weeks(weeks)
+        return weeks
+    if isinstance(raw, dict) and raw.get("meals"):
+        # 旧版单周格式 → 无感迁移为按周归档
+        _normalize_week(raw)
+        weeks = {raw["startDate"]: raw}
+        save_weeks(weeks)
+        return weeks
+    weeks = _default_weeks()
+    save_weeks(weeks)
+    return weeks
 
 
-def parse_range_end(text, fallback_start):
-    m = re.search(
-        r"(\d{4})年(\d{1,2})月(\d{1,2})日\s*[-–—至~]+\s*(\d{4})年(\d{1,2})月(\d{1,2})日",
-        text or "",
-    )
-    if m:
-        y, mo, d = m.group(4), int(m.group(5)), int(m.group(6))
-        return f"{y}-{mo:02d}-{d:02d}"
-    # 解析不出就按开始日期 + 6 天估算
+def save_weeks(weeks):
+    with open(DATA_FILE, "w", encoding="utf-8") as f:
+        json.dump({"weeks": weeks}, f, ensure_ascii=False, indent=2)
+
+
+def _default_weeks():
+    w = json.loads(json.dumps(DEFAULT_MENU, ensure_ascii=False))
+    _normalize_week(w)
+    return {w["startDate"]: w}
+
+
+def current_week_key(weeks):
+    """今天落在哪周就返回哪个键；没有本周数据时回退最近过去的一周，再不行取最近未来的一周"""
+    today_mon = monday_of(date.today()).strftime("%Y-%m-%d")
+    if today_mon in weeks:
+        return today_mon
+    past = [k for k in weeks if k < today_mon]
+    if past:
+        return max(past)
+    return min(weeks) if weeks else None
+
+
+def week_label(key, cur_key):
+    """周切换文字：本周/下周/上周，隔多周或往期按起始日期显示"""
+    if key == cur_key:
+        return "本周"
     try:
-        start = datetime.strptime(fallback_start, "%Y-%m-%d").date()
-        return (start + timedelta(days=6)).strftime("%Y-%m-%d")
+        d = datetime.strptime(key, "%Y-%m-%d").date()
+        cur = datetime.strptime(cur_key, "%Y-%m-%d").date()
     except ValueError:
-        return ""
+        return key
+    delta = (d - cur).days
+    if delta == 7:
+        return "下周"
+    if delta == -7:
+        return "上周"
+    if delta > 0:
+        return f"下{delta // 7}周"
+    return f"{d.month}月{d.day}日"
 
 
 def parse_chefs(chefs_str):
@@ -152,11 +243,6 @@ def compose_chefs(menu):
     if menu.get("chefSunday"):
         lines.append(f"周日厨师：{menu['chefSunday']}")
     return "\n".join(lines)
-
-
-def save_menu(data):
-    with open(DATA_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
 
 
 def load_config():
@@ -270,6 +356,10 @@ FRONT_HTML = """<!DOCTYPE html>
   .meal-nav{display:flex; gap:8px; justify-content:center; margin-bottom:12px; flex-wrap:wrap;}
   .meal-nav a{font-size:13px; text-decoration:none; color:#6b6157; background:#fff; border:1px solid var(--line); border-radius:999px; padding:5px 14px;}
   .meal-nav a:hover{border-color:#d8cbb8;}
+  .week-nav{display:flex; gap:6px; justify-content:center; margin-bottom:10px; flex-wrap:wrap;}
+  .week-nav a{font-size:12px; text-decoration:none; color:#6b6157; background:#fff; border:1px solid var(--line); border-radius:999px; padding:4px 12px;}
+  .week-nav a:hover{border-color:#d8cbb8;}
+  .week-nav a.on{background:#2f8f78; border-color:#2f8f78; color:#fff; font-weight:700;}
   .scroll{overflow-x:auto; -webkit-overflow-scrolling:touch;}
   table{border-collapse:collapse; width:100%; min-width:820px; table-layout:fixed; font-size:14px;}
   col.c-cat{width:76px;}
@@ -299,13 +389,19 @@ FRONT_HTML = """<!DOCTYPE html>
   <div class="hero">
     <span class="deco d1">🍳</span><span class="deco d2">🥘</span>
     <h1>{{ menu.title }}</h1>
-    <div class="date"><span class="dlabel">本周菜单</span><span class="dsep"></span><span>📅 {{ menu.dateRange }}</span></div>
+    <div class="date"><span class="dlabel">{{ view_label }}</span><span class="dsep"></span><span>📅 {{ menu.dateRange }}</span></div>
     {% if chef_list %}
     <div class="chef-row">
       {% for line in chef_list %}<span class="chef">👨‍🍳 {{ line }}</span>{% endfor %}
     </div>
     {% endif %}
   </div>
+
+  {% if week_tabs|length > 1 %}
+  <div class="week-nav">
+    {% for t in week_tabs %}<a class="{{ 'on' if t.active }}" href="{{ url_for('index', week=t.key) }}">{{ t.label }}</a>{% endfor %}
+  </div>
+  {% endif %}
 
   <div class="meal-nav">
     {% for meal in menu.meals %}<a href="#meal{{ loop.index }}">{{ meal_icons[loop.index0] }} {{ meal.name }}</a>{% endfor %}
@@ -376,14 +472,42 @@ def meal_icons_for(menu):
 
 @app.route("/")
 def index():
-    menu = load_menu()
+    weeks = load_weeks()
+    cur = current_week_key(weeks)
+    real_mon = monday_of(date.today()).strftime("%Y-%m-%d")
+    view = request.args.get("week")
+    if view not in weeks:
+        view = cur
+    menu = weeks.get(view) if view in weeks else None
+    if menu is None:  # 理论上到不了：weeks 为空的兜底
+        menu = _normalize_week(json.loads(json.dumps(DEFAULT_MENU, ensure_ascii=False)))
+        view = menu["startDate"]
+    is_current = (view == real_mon)
+    label = week_label(view, real_mon)
+    if is_current:
+        view_label = "本周菜单"
+    elif label == "下周":
+        view_label = "下周菜单"
+    else:
+        view_label = "预览 · " + label
+    # 前台只放「本周」和「下周菜谱」两个入口；往期数据留在归档里不再展示
+    tabs = []
+    if real_mon in weeks:
+        tabs.append({"key": real_mon, "label": "本周", "active": is_current})
+        nxt = (datetime.strptime(real_mon, "%Y-%m-%d").date() + timedelta(days=7)).strftime("%Y-%m-%d")
+        if nxt in weeks:
+            tabs.append({"key": nxt, "label": "下周菜谱", "active": view == nxt})
+    if view not in [t["key"] for t in tabs]:
+        tabs.append({"key": view, "label": label, "active": True})
     return render_template_string(
         FRONT_HTML,
         menu=menu,
         weekdays=WEEKDAYS,
-        today=today_column(menu),
+        today=today_column(menu) if is_current else -1,
+        week_tabs=tabs,
+        view_label=view_label,
         chef_list=[
-            f"{label}：{name}" for name, label in [
+            f"{label2}：{name}" for name, label2 in [
                 (menu.get("chefBreakfast", ""), "早餐厨师"),
                 (menu.get("chefWeek", ""), "周一至周六中晚餐厨师"),
                 (menu.get("chefSunday", ""), "周日厨师"),
@@ -486,12 +610,18 @@ ADMIN_HTML = """<!DOCTYPE html>
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0);}
   details{margin-top:10px;} summary{cursor:pointer;color:var(--muted);font-size:13px;}
   .pwd-row{display:flex;gap:10px;max-width:420px;}
+  .weekbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 16px;}
+  .weekbar select{padding:8px 10px;border:1px solid #ddd4c8;border-radius:8px;font-size:14px;font-family:inherit;background:#fffdf9;outline:none;max-width:340px;}
+  .weekbar select:focus{border-color:var(--brand);}
+  .weekbar .hint{font-size:12px;color:#8a8078;}
+  .weekbar .cur-tag{background:#e1f0e8;color:#1f6b52;font-size:12px;border-radius:999px;padding:3px 10px;font-weight:700;}
+  .weekbar .fut-tag{background:#fdf3d8;color:#8a5a06;font-size:12px;border-radius:999px;padding:3px 10px;font-weight:700;}
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
-    <h1>🍳 编辑本周菜谱</h1>
+    <h1>🍳 编辑菜谱</h1>
     <div class="actions">
       <button class="btn-save" onclick="save()">💾 保存</button>
       <a href="{{ url_for('index') }}" target="_blank"><button class="btn-out">预览前台</button></a>
@@ -500,6 +630,18 @@ ADMIN_HTML = """<!DOCTYPE html>
       </form>
     </div>
   </header>
+
+  <div class="card weekbar">
+    <span style="font-weight:700;font-size:14px">📅 编辑哪一周</span>
+    <select id="weekSel" onchange="location='/admin?week='+encodeURIComponent(this.value)">
+      {% for w in week_opts %}
+      <option value="{{ w.key }}" {{ 'selected' if w.key == week_key }}>{{ w.label }}</option>
+      {% endfor %}
+    </select>
+    {% if is_current %}<span class="cur-tag">当前展示中</span>{% else %}<span class="fut-tag">{{ view_label }}</span>{% endif %}
+    <button class="lock-btn" onclick="addNextWeek()">➕ 新增下一周</button>
+    <span class="hint">录入下周菜谱后，到周一会自动成为"本周"展示，无需任何发布操作</span>
+  </div>
 
   <div class="card">
     <h2>基本信息</h2>
@@ -545,15 +687,19 @@ ADMIN_HTML = """<!DOCTYPE html>
   </div>
 
   <details>
-    <summary>⚠️ 清空本周菜谱（危险操作）</summary>
-    <p style="font-size:13px;color:#b3261e;margin-top:8px">把所有菜品格清空，只保留餐次与类别结构，用于快速录入新一周菜单。清空前请先保存当前内容备份。</p>
+    <summary>⚠️ 危险操作</summary>
+    <p style="font-size:13px;color:#b3261e;margin-top:8px">「清空」把当前编辑这一周的所有菜品格清空，只保留餐次与类别结构；「删除」把整个周从归档里移除（当前展示中的一周不允许删除）。操作前建议先复制一份 menu_data.json 留底。</p>
     <button class="btn-out" style="margin-top:8px;padding:8px 16px;border:1px solid #e5b8b4!important;border-radius:9px;cursor:pointer;color:#b3261e" onclick="clearAll()">清空所有菜品</button>
+    {% if not is_current %}
+    <button class="btn-out" style="margin-top:8px;margin-left:8px;padding:8px 16px;border:1px solid #e5b8b4!important;border-radius:9px;cursor:pointer;color:#b3261e" onclick="delWeek()">🗑 删除这一周</button>
+    {% endif %}
   </details>
 </div>
 <div class="toast" id="toast"></div>
 
 <script>
 const DATA = {{ data|safe }};
+DATA._origKey = '{{ week_key }}';
 const DAYS = {{ days|safe }};
 const TONES = {"amber":"#eab308","blue":"#3b82f6","orange":"#f97316"};
 const tbody = document.getElementById('tbody');
@@ -647,12 +793,9 @@ function delRow(mi,ri){
 function clearAll(){
   if(!confirm('确定清空所有菜品吗？（只保留餐次与类别，类别也会清空名称）'))return;
   DATA.meals.forEach(m=>m.rows.forEach(r=>{r.cat='';r.items=['','','','','','',''];}));
-  document.getElementById('startDate').value='';
-  document.getElementById('endDate').value='';
-  document.getElementById('note').value='';
   render();
   fitTextareas();
-  toast('已清空，请录入新一周菜单，别忘了选日期');
+  toast('已清空当前编辑的这一周，请重新录入菜品');
 }
 
 // 菜品格超出自动换行加高
@@ -725,6 +868,36 @@ async function changePwd(){
   if(j.ok)document.getElementById('newpwd').value='';
 }
 
+// ===== 多周管理：新增下一周 / 删除当前编辑的周 =====
+const WEEK_KEY = '{{ week_key }}';
+const NEXT_KEY = '{{ next_key }}';
+
+async function addNextWeek(){
+  const copy = confirm('将新增 '+NEXT_KEY+' 开始的一周。\n\n点「确定」= 复制当前周内容作为底稿（改几道菜就行）\n点「取消」= 空白模板从头填');
+  try{
+    const resp=await fetch('{{ url_for("api_new_week") }}',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({base:WEEK_KEY,copy:copy})
+    });
+    const j=await resp.json();
+    if(j.ok){ location='/admin?week='+encodeURIComponent(j.key); }
+    else toast(j.error||'新增失败');
+  }catch(e){ toast('新增失败：网络错误'); }
+}
+
+async function delWeek(){
+  if(!confirm('确定删除这一周菜谱吗？删除后不可恢复。'))return;
+  try{
+    const resp=await fetch('{{ url_for("api_delete_week") }}',{
+      method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({key:WEEK_KEY})
+    });
+    const j=await resp.json();
+    if(j.ok){ location='/admin'; }
+    else toast(j.error||'删除失败');
+  }catch(e){ toast('删除失败：网络错误'); }
+}
+
 let toastTimer;
 function toast(msg){
   const t=document.getElementById('toast');
@@ -795,13 +968,38 @@ def admin():
         return render_template_string(LOGIN_HTML, error=hint)
     if not session.get("admin"):
         return render_template_string(LOGIN_HTML, error=None)
-    menu = load_menu()
+    weeks = load_weeks()
+    cur = current_week_key(weeks)
+    real_mon = monday_of(date.today()).strftime("%Y-%m-%d")
+    sel = request.args.get("week")
+    if sel not in weeks:
+        sel = cur
+    menu = weeks[sel]
+    is_current = (sel == real_mon)
+    # 周下拉选项：最近 20 周，新→旧
+    week_opts = []
+    for k in sorted(weeks.keys(), reverse=True)[:20]:
+        try:
+            d = datetime.strptime(k, "%Y-%m-%d").date()
+            date_txt = f"{d.year}年{d.month}月{d.day}日起"
+        except ValueError:
+            date_txt = k
+        week_opts.append({"key": k, "label": f"{week_label(k, real_mon)} · {date_txt}"})
+    try:
+        next_key = (datetime.strptime(sel, "%Y-%m-%d").date() + timedelta(days=7)).strftime("%Y-%m-%d")
+    except ValueError:
+        next_key = sel
     return render_template_string(
         ADMIN_HTML,
         menu=menu,
         data=json.dumps(menu, ensure_ascii=False),
         days=WEEKDAYS,
         weekdays=WEEKDAYS,
+        week_opts=week_opts,
+        week_key=sel,
+        next_key=next_key,
+        is_current=is_current,
+        view_label="往期菜单 · 仅存档" if not is_current else "",
     )
 
 
@@ -825,24 +1023,82 @@ def api_save():
         data["chefWeek"] = str(data.get("chefWeek", "")).strip()
         data["chefSunday"] = str(data.get("chefSunday", "")).strip()
         data["chefs"] = compose_chefs(data)
-        # 日期范围兜底：前端没拼出来就由服务端拼
-        if not str(data.get("dateRange", "")).strip():
-            try:
-                s = datetime.strptime(data.get("startDate", ""), "%Y-%m-%d")
-                e = datetime.strptime(data.get("endDate", ""), "%Y-%m-%d")
-                end_txt = f"{e.year}年{e.month}月{e.day}日" if s.year != e.year else f"{e.month}月{e.day}日"
-                data["dateRange"] = f"{s.year}年{s.month}月{s.day}日 - {end_txt}"
-            except ValueError:
-                pass
+        # 日期自洽：锚定周一、结束日 +6、区间由服务端统一重算（不信任前端拼的文本）
+        key = norm_key(data.get("startDate"))
+        if not key:
+            return {"ok": False, "error": "开始日期无效，请重新选择"}
+        start = datetime.strptime(key, "%Y-%m-%d").date()
+        data["startDate"] = key
+        data["endDate"] = (start + timedelta(days=6)).strftime("%Y-%m-%d")
+        data["dateRange"] = _format_range(start, start + timedelta(days=6))
+        if not str(data.get("title", "")).strip():
+            data["title"] = DEFAULT_MENU["title"]
         for m in data["meals"]:
             for r in m.get("rows", []):
                 r["items"] = (r.get("items") or [])[:7]
                 while len(r["items"]) < 7:
                     r["items"].append("")
-        save_menu(data)
+        weeks = load_weeks()
+        # 防误覆盖：把起始日期改到另一周且那一周已有数据时拒绝保存
+        orig = norm_key(data.get("_origKey")) or key
+        if key != orig and key in weeks:
+            return {"ok": False, "error": f"{key} 那一周已有菜谱，请到周选择器切换过去编辑，不要通过改日期覆盖"}
+        weeks[key] = data
+        save_weeks(weeks)
         return {"ok": True}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+@app.route("/api/new_week", methods=["POST"])
+def api_new_week():
+    """新增下一周：默认以当前编辑的周为基准 +7 天；可选复制其内容作底稿"""
+    if not session.get("admin"):
+        return {"ok": False, "error": "未登录或登录已过期"}
+    body = request.get_json(force=True) or {}
+    weeks = load_weeks()
+    base = body.get("base")
+    if base not in weeks:
+        base = current_week_key(weeks)
+    if not base:
+        return {"ok": False, "error": "没有可参照的周"}
+    try:
+        next_start = datetime.strptime(base, "%Y-%m-%d").date() + timedelta(days=7)
+    except ValueError:
+        return {"ok": False, "error": "基准周日期无效"}
+    next_key = next_start.strftime("%Y-%m-%d")
+    if next_key in weeks:
+        return {"ok": False, "error": f"{next_key} 那一周已经存在，请在周选择器里直接切换编辑"}
+    if body.get("copy"):
+        new = json.loads(json.dumps(weeks[base], ensure_ascii=False))
+    else:
+        new = _blank_week(weeks.get(base))
+    _normalize_week(new)
+    # 无论复制还是空白，日期一律锚到新的一周
+    new["startDate"] = next_key
+    new["endDate"] = (next_start + timedelta(days=6)).strftime("%Y-%m-%d")
+    new["dateRange"] = _format_range(next_start, next_start + timedelta(days=6))
+    weeks[next_key] = new
+    save_weeks(weeks)
+    return {"ok": True, "key": next_key}
+
+
+@app.route("/api/delete_week", methods=["POST"])
+def api_delete_week():
+    if not session.get("admin"):
+        return {"ok": False, "error": "未登录或登录已过期"}
+    body = request.get_json(force=True) or {}
+    key = body.get("key")
+    weeks = load_weeks()
+    if key not in weeks:
+        return {"ok": False, "error": "这一周不存在（可能已被删除）"}
+    if key == current_week_key(weeks):
+        return {"ok": False, "error": "当前展示中的一周不能删除"}
+    if len(weeks) <= 1:
+        return {"ok": False, "error": "至少要保留一周菜谱"}
+    weeks.pop(key)
+    save_weeks(weeks)
+    return {"ok": True}
 
 
 @app.route("/api/pwd", methods=["POST"])
