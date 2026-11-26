@@ -873,7 +873,7 @@ const WEEK_KEY = '{{ week_key }}';
 const NEXT_KEY = '{{ next_key }}';
 
 async function addNextWeek(){
-  const copy = confirm('将新增 '+NEXT_KEY+' 开始的一周。\n\n点「确定」= 复制当前周内容作为底稿（改几道菜就行）\n点「取消」= 空白模板从头填');
+  const copy = confirm('将新增 '+NEXT_KEY+' 开始的一周。\\n\\n点「确定」= 复制当前周内容作为底稿（改几道菜就行）\\n点「取消」= 空白模板从头填');
   try{
     const resp=await fetch('{{ url_for("api_new_week") }}',{
       method:'POST',headers:{'Content-Type':'application/json'},
