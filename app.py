@@ -352,6 +352,22 @@ FRONT_HTML = """<!DOCTYPE html>
   .t-amber  .meal-head{background:#fdf3d8; color:#8a5a06; border-bottom:2px solid #eab308;}
   .t-blue   .meal-head{background:#e3f0fb; color:#1d5e96; border-bottom:2px solid #3b82f6;}
   .t-orange .meal-head{background:#fdeee2; color:#a34a12; border-bottom:2px solid #f97316;}
+  .today-sec{margin-bottom:16px;}
+  .today-title{display:flex; align-items:center; gap:10px; margin:0 2px 9px;}
+  .today-title .tt{font-size:15px; font-weight:800; color:#1f6b52; letter-spacing:2px;}
+  .today-title .td{font-size:12px; color:#8a8078; background:#fff; border:1px solid var(--line); border-radius:999px; padding:3px 11px;}
+  .today-grid{display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px;}
+  .tcard{background:#fff; border:1px solid var(--line); border-radius:14px; overflow:hidden; box-shadow:0 2px 10px rgba(90,70,40,.06); cursor:pointer; transition:box-shadow .18s, transform .18s;}
+  .tcard:hover{box-shadow:0 6px 16px rgba(90,70,40,.12); transform:translateY(-1px);}
+  .tcard-h{padding:9px 14px; font-size:15px; font-weight:700; letter-spacing:2px; display:flex; align-items:center; gap:8px;}
+  .tcard-h .mi{font-size:16px;}
+  .t-amber  .tcard-h{background:#fdf3d8; color:#8a5a06; border-bottom:2px solid #eab308;}
+  .t-blue   .tcard-h{background:#e3f0fb; color:#1d5e96; border-bottom:2px solid #3b82f6;}
+  .t-orange .tcard-h{background:#fdeee2; color:#a34a12; border-bottom:2px solid #f97316;}
+  .tcard-b{padding:10px 14px 12px; display:flex; flex-direction:column; gap:7px;}
+  .trow{display:flex; gap:8px; align-items:baseline;}
+  .tcat{flex:0 0 30px; width:30px; text-align:center; font-size:11px; color:#8a8078; background:#f5efe6; border-radius:5px; padding:2px 0; white-space:nowrap; line-height:1.4;}
+  .tdish{flex:1 1 auto; font-size:14px; line-height:1.55; word-break:break-all;}
   .meal-nav{display:flex; gap:8px; justify-content:center; margin-bottom:12px; flex-wrap:wrap;}
   .meal-nav a{font-size:13px; text-decoration:none; color:#6b6157; background:#fff; border:1px solid var(--line); border-radius:999px; padding:5px 14px;}
   .meal-nav a:hover{border-color:#d8cbb8;}
@@ -381,7 +397,15 @@ FRONT_HTML = """<!DOCTYPE html>
   @media (max-width:640px){ .motto .txt{font-size:12px; letter-spacing:1px;} .motto .line{gap:10px;} .motto .line::before,.motto .line::after{width:22px;} }
   .foot{margin-top:26px; text-align:center; color:#c6bdb2; font-size:12px;}
   .foot a{color:#b0876a; text-decoration:none;}
-  @media (max-width:600px){ body{padding:14px 8px 40px;} .hero h1{font-size:19px; letter-spacing:3px;} .hero{padding:16px 14px 13px;} .hero .deco{font-size:54px;} .hero .date{font-size:12px; padding:5px 14px;} .chef{font-size:11px; padding:2px 10px;} }
+  @media (max-width:600px){ body{padding:14px 8px 40px;} .hero h1{font-size:19px; letter-spacing:3px;} .hero{padding:16px 14px 13px;} .hero .deco{font-size:54px;} .hero .date{font-size:12px; padding:5px 14px;} .chef{font-size:11px; padding:2px 10px;}
+    .today-grid{grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px;}
+    .today-title .tt{font-size:13px; letter-spacing:1px;} .today-title .td{font-size:11px; padding:2px 8px;}
+    .tcard-h{padding:7px 8px; font-size:13px; letter-spacing:1px; gap:5px;} .tcard-h .mi{font-size:14px;}
+    .tcard-b{padding:7px 8px 9px; gap:5px;}
+    .trow{gap:5px;}
+    .tcat{flex:0 0 24px; width:24px; font-size:10px; padding:1px 0;}
+    .tdish{font-size:12px; line-height:1.45;}
+  }
 </style>
 </head>
 <body>
@@ -403,9 +427,28 @@ FRONT_HTML = """<!DOCTYPE html>
   </div>
   {% endif %}
 
+  {% if today_meals %}
+  <div class="today-sec">
+    <div class="today-title"><span class="tt">今日菜单</span><span class="td">{{ today_label }}</span></div>
+    <div class="today-grid">
+      {% for tm in today_meals %}
+      <div class="tcard t-{{ tm.tone }}" onclick="document.getElementById('meal{{ tm.idx }}').scrollIntoView({behavior:'smooth', block:'start'})" title="点击查看本周{{ tm.name }}全表">
+        <div class="tcard-h"><span class="mi">{{ tm.icon }}</span>{{ tm.name }}</div>
+        <div class="tcard-b">
+          {% for g in tm.groups %}
+          <div class="trow">{% if g.cat %}<span class="tcat">{{ g.cat }}</span>{% endif %}<span class="tdish">{{ g.dish }}</span></div>
+          {% endfor %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
   <div class="meal-nav">
     {% for meal in menu.meals %}<a href="#meal{{ loop.index }}">{{ meal_icons[loop.index0] }} {{ meal.name }}</a>{% endfor %}
   </div>
+
 
   {% for meal in menu.meals %}
   <div class="card t-{{ meal.tone|default('blue') }}" id="meal{{ loop.index }}">
@@ -471,6 +514,17 @@ document.querySelectorAll('.meal-nav a').forEach(function(a){
     }
   });
 });
+
+// 页面加载后：把每张表格的「今天」列自动横向滚动到可视区中央
+document.querySelectorAll('.card[id^="meal"]').forEach(function(card){
+  var wrap = card.querySelector('.scroll');
+  var th = card.querySelector('thead .today-col');
+  if(!wrap || !th || wrap.scrollWidth <= wrap.clientWidth) return;
+  var rect = th.getBoundingClientRect();
+  var left = rect.left - wrap.getBoundingClientRect().left + wrap.scrollLeft
+           - (wrap.clientWidth - rect.width) / 2;
+  wrap.scrollLeft = Math.max(0, Math.min(left, wrap.scrollWidth - wrap.clientWidth));
+});
 </script>
 </body>
 </html>"""
@@ -521,13 +575,45 @@ def index():
             tabs.append({"key": nxt, "label": "下周菜谱", "active": view == nxt})
     if view not in [t["key"] for t in tabs]:
         tabs.append({"key": view, "label": label, "active": True})
+    today_idx = today_column(menu) if is_current else -1
+    # 今日菜单卡片：取本周数据里「今天」那一列，按餐次 + 类别分组
+    today_meals = []
+    icons = meal_icons_for(menu)
+    if today_idx >= 0:
+        for i, meal in enumerate(menu.get("meals", [])):
+            groups = []
+            for row in meal.get("rows", []):
+                items = row.get("items") or []
+                dish = str(items[today_idx]).strip() if today_idx < len(items) else ""
+                if not dish:
+                    continue
+                cat = (row.get("cat") or "").strip()
+                # 同类别的菜品合并成一行，用 · 分隔
+                if groups and cat and groups[-1]["cat"] == cat:
+                    groups[-1]["dish"] += " · " + dish
+                else:
+                    groups.append({"cat": cat, "dish": dish})
+            if groups:
+                today_meals.append({
+                    "idx": i + 1,
+                    "name": meal.get("name", ""),
+                    "tone": meal.get("tone", "blue"),
+                    "icon": icons[i] if i < len(icons) else "🍽️",
+                    "groups": groups,
+                })
+    today_label = ""
+    if today_idx >= 0:
+        _d = date.today()
+        today_label = f"{_d.month}月{_d.day}日 · {WEEKDAYS[today_idx]}"
     return render_template_string(
         FRONT_HTML,
         menu=menu,
         weekdays=WEEKDAYS,
-        today=today_column(menu) if is_current else -1,
+        today=today_idx,
         week_tabs=tabs,
         view_label=view_label,
+        today_meals=today_meals,
+        today_label=today_label,
         chef_list=[
             f"{label2}：{name}" for name, label2 in [
                 (menu.get("chefBreakfast", ""), "早餐厨师"),
