@@ -370,8 +370,8 @@ FRONT_HTML = """<!DOCTYPE html>
   .t-blue  .cat{background:#e3f0fb; color:#1d5e96;}
   .t-orange .cat{background:#fdeee2; color:#a34a12;}
   td .empty{color:#cfc8bf;}
-  .today-col{background:#fff8ec !important; box-shadow:inset 0 0 0 2px #f59e0b;}
-  thead .today-col{background:#b45309 !important;}
+  .today-col{background:#fff7ed !important; box-shadow:inset 0 0 0 2px #f97316;}
+  thead .today-col{background:#c2410c !important;}
   .note{margin-top:14px; background:#fffbeb; border:1px dashed #f2d478; color:#8a6d1a; border-radius:10px; padding:10px 14px; font-size:13px;}
   .motto{margin-top:18px; text-align:center;}
   .motto .line{display:flex; align-items:center; justify-content:center; gap:16px;}
@@ -451,12 +451,24 @@ FRONT_HTML = """<!DOCTYPE html>
   </div>
 </div>
 <script>
-// 餐次导航平滑滚动：拦截 # 锚点默认跳转，逐个餐次精准定位
+// 餐次导航平滑滚动：拦截 # 锚点默认跳转，纵向定位到餐次卡片，横向定位到「今天」列
 document.querySelectorAll('.meal-nav a').forEach(function(a){
   a.addEventListener('click', function(ev){
     ev.preventDefault();
-    var el = document.querySelector(a.getAttribute('href'));
-    if(el){ el.scrollIntoView({behavior:'smooth', block:'start'}); }
+    var card = document.querySelector(a.getAttribute('href'));
+    if(!card) return;
+    card.scrollIntoView({behavior:'smooth', block:'start'});
+    // 卡片内表格可横向滚动时，把「今天」列滚进可视区
+    var wrap = card.querySelector('.scroll');
+    var th = card.querySelector('thead .today-col');
+    if(wrap && th && wrap.scrollWidth > wrap.clientWidth){
+      setTimeout(function(){
+        var left = th.getBoundingClientRect().left
+                 - wrap.getBoundingClientRect().left
+                 + wrap.scrollLeft - 40;
+        wrap.scrollTo({left: Math.max(0, left), behavior:'smooth'});
+      }, 350);
+    }
   });
 });
 </script>
