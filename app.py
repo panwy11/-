@@ -124,14 +124,13 @@ def _normalize_week(w):
 
 
 def _blank_week(base=None):
-    """空白新周：沿用 base 的餐次骨架但清空菜品/备注/厨师；没有 base 就用默认骨架"""
+    """空白新周：沿用 base 的餐次骨架但清空菜品/厨师；备注默认继承本周内容；没有 base 就用默认骨架"""
     src = base if base else DEFAULT_MENU
     w = json.loads(json.dumps(src, ensure_ascii=False))
     for m in w.get("meals", []):
         for r in m.get("rows", []):
             r["cat"] = ""
             r["items"] = [""] * 7
-    w["note"] = ""
     w["chefBreakfast"] = w["chefWeek"] = w["chefSunday"] = ""
     w["chefs"] = ""
     return w
@@ -356,6 +355,7 @@ FRONT_HTML = """<!DOCTYPE html>
   .meal-nav{display:flex; gap:8px; justify-content:center; margin-bottom:12px; flex-wrap:wrap;}
   .meal-nav a{font-size:13px; text-decoration:none; color:#6b6157; background:#fff; border:1px solid var(--line); border-radius:999px; padding:5px 14px;}
   .meal-nav a:hover{border-color:#d8cbb8;}
+  .card[id^="meal"]{scroll-margin-top:16px;}
   .week-nav{display:flex; gap:6px; justify-content:center; margin-bottom:10px; flex-wrap:wrap;}
   .week-nav a{font-size:12px; text-decoration:none; color:#6b6157; background:#fff; border:1px solid var(--line); border-radius:999px; padding:4px 12px;}
   .week-nav a:hover{border-color:#d8cbb8;}
@@ -450,6 +450,16 @@ FRONT_HTML = """<!DOCTYPE html>
     · <a href="{{ url_for('admin') }}">后台管理</a>
   </div>
 </div>
+<script>
+// 餐次导航平滑滚动：拦截 # 锚点默认跳转，逐个餐次精准定位
+document.querySelectorAll('.meal-nav a').forEach(function(a){
+  a.addEventListener('click', function(ev){
+    ev.preventDefault();
+    var el = document.querySelector(a.getAttribute('href'));
+    if(el){ el.scrollIntoView({behavior:'smooth', block:'start'}); }
+  });
+});
+</script>
 </body>
 </html>"""
 
@@ -873,11 +883,10 @@ const WEEK_KEY = '{{ week_key }}';
 const NEXT_KEY = '{{ next_key }}';
 
 async function addNextWeek(){
-  const copy = confirm('将新增 '+NEXT_KEY+' 开始的一周。\\n\\n点「确定」= 复制当前周内容作为底稿（改几道菜就行）\\n点「取消」= 空白模板从头填');
   try{
     const resp=await fetch('{{ url_for("api_new_week") }}',{
       method:'POST',headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({base:WEEK_KEY,copy:copy})
+      body:JSON.stringify({base:WEEK_KEY,copy:false})
     });
     const j=await resp.json();
     if(j.ok){ location='/admin?week='+encodeURIComponent(j.key); }
