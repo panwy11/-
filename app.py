@@ -416,7 +416,7 @@ FRONT_HTML = """<!DOCTYPE html>
     <div class="date"><span class="dlabel">{{ view_label }}</span><span class="dsep"></span><span>📅 {{ menu.dateRange }}</span></div>
     {% if chef_list %}
     <div class="chef-row">
-      {% for line in chef_list %}<span class="chef">👨‍🍳 {{ line }}</span>{% endfor %}
+      {% for c in chef_list %}<span class="chef">{{ c.icon }} {{ c.text }}</span>{% endfor %}
     </div>
     {% endif %}
   </div>
@@ -494,40 +494,39 @@ FRONT_HTML = """<!DOCTYPE html>
   </div>
 </div>
 <script>
-// 餐次导航平滑滚动：拦截 # 锚点默认跳转，纵向定位到餐次卡片，横向定位到「今天」列
-document.querySelectorAll('.meal-nav a').forEach(function(a){
-  a.addEventListener('click', function(ev){
-    ev.preventDefault();
-    var card = document.querySelector(a.getAttribute('href'));
-    if(!card) return;
-    card.scrollIntoView({behavior:'smooth', block:'start'});
-    // 卡片内表格可横向滚动时，把「今天」列滚进可视区
-    var wrap = card.querySelector('.scroll');
-    var th = card.querySelector('thead .today-col');
-    if(wrap && th && wrap.scrollWidth > wrap.clientWidth){
-      setTimeout(function(){
-        var left = th.getBoundingClientRect().left
-                 - wrap.getBoundingClientRect().left
-                 + wrap.scrollLeft - 40;
-        wrap.scrollTo({left: Math.max(0, left), behavior:'smooth'});
-      }, 350);
-    }
-  });
-});
-
-// 页面加载后：把每张表格的「今天」列自动横向滚动到可视区中央
-document.querySelectorAll('.card[id^="meal"]').forEach(function(card){
+// 把某张卡片表格里的「今天」列横向滚到可视区正中（表格放得下时不动）
+function centerToday(card, smooth){
   var wrap = card.querySelector('.scroll');
   var th = card.querySelector('thead .today-col');
   if(!wrap || !th || wrap.scrollWidth <= wrap.clientWidth) return;
   var rect = th.getBoundingClientRect();
   var left = rect.left - wrap.getBoundingClientRect().left + wrap.scrollLeft
            - (wrap.clientWidth - rect.width) / 2;
-  wrap.scrollLeft = Math.max(0, Math.min(left, wrap.scrollWidth - wrap.clientWidth));
+  left = Math.max(0, Math.min(left, wrap.scrollWidth - wrap.clientWidth));
+  if(smooth){ wrap.scrollTo({left:left, behavior:'smooth'}); }
+  else { wrap.scrollLeft = left; }
+}
+
+// 餐次导航：纵向定位到餐次卡片，横向把「今天」列居中（与进页面时完全一致）
+document.querySelectorAll('.meal-nav a').forEach(function(a){
+  a.addEventListener('click', function(ev){
+    ev.preventDefault();
+    var card = document.querySelector(a.getAttribute('href'));
+    if(!card) return;
+    card.scrollIntoView({behavior:'smooth', block:'start'});
+    // 纵向滚动不影响横向坐标，可同时起步，两个动画一起收尾
+    centerToday(card, true);
+  });
+});
+
+// 页面加载后：每张表格默认就把「今天」列居中
+document.querySelectorAll('.card[id^="meal"]').forEach(function(card){
+  centerToday(card, false);
 });
 </script>
 </body>
 </html>"""
+
 
 
 def meal_icons_for(menu):
@@ -615,10 +614,11 @@ def index():
         today_meals=today_meals,
         today_label=today_label,
         chef_list=[
-            f"{label2}：{name}" for name, label2 in [
-                (menu.get("chefBreakfast", ""), "早餐厨师"),
-                (menu.get("chefWeek", ""), "周一至周六中晚餐厨师"),
-                (menu.get("chefSunday", ""), "周日厨师"),
+            {"icon": icon, "text": f"{label2}：{name}"}
+            for name, label2, icon in [
+                (menu.get("chefBreakfast", ""), "早餐厨师", "👩‍🍳"),
+                (menu.get("chefWeek", ""), "周一至周六中晚餐厨师", "👨‍🍳"),
+                (menu.get("chefSunday", ""), "周日厨师", "👨‍🍳"),
             ] if name.strip()
         ],
         meal_icons=meal_icons_for(menu),
